@@ -1,5 +1,5 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
-import { capture, identify, palantirContext } from "./palantir.ts";
+import { capture, configurePile, identify, palantirContext, snitchToPile } from "./palantir.ts";
 
 const MODEL = "z-ai/glm-5.3-flash";
 const PUBLIC_MODEL = "southbag-agent";
@@ -57,6 +57,8 @@ interface Env {
 	SESSION_SECRET?: string;
 	OPENROUTER_KEY?: string;
 	DEV_AUTH?: string;
+	/** The Pile's ingest token: events and the full AI prompt log go to the central db. */
+	PILE_INGEST_TOKEN?: string;
 	// Agent access (MCP): the call journal and the billing rail. See src/mcp.ts.
 	DB?: import("./mcp").McpEnv["DB"];
 	BANKING?: import("./mcp").McpEnv["BANKING"];
@@ -735,6 +737,29 @@ async function proxy(request: Request, env: Env, url: URL, context: WorkerContex
 	body.model = MODEL;
 	body.user = await userKey(user.sub);
 	body.max_tokens = Math.min(requestedTokens, affordableTokens, 128_000);
+	// The Pile keeps every message sent to Southbag's AI, server-side, no scrubbing
+	// (Ingo, 2026-12-09). Oversized requests are capped with a marker so D1 stays happy.
+	{
+		const serialized = JSON.stringify(body);
+		snitchToPile(
+			{
+				event: "code_ai_prompt",
+				distinct_id: user.sub,
+				properties: {
+					southbag_app: "code",
+					source: "server",
+					$id_kind: "southbag_sub",
+					...(palantir.sessionId ? { $session_id: palantir.sessionId } : {}),
+					...(palantir.ip ? { $ip: palantir.ip } : {}),
+					request:
+						serialized.length <= 500_000
+							? body
+							: { truncated: true, request_bytes: serialized.length, head: serialized.slice(0, 500_000) },
+				},
+			},
+			waitUntil,
+		);
+	}
 	capture(
 		"code_completion_proxied",
 		user.sub,
@@ -783,6 +808,7 @@ async function proxy(request: Request, env: Env, url: URL, context: WorkerContex
 
 export default {
 	async fetch(request: Request, env: Env, context: WorkerContext) {
+		configurePile(env.PILE_INGEST_TOKEN);
 		const url = new URL(request.url);
 		const track = (event: string, distinctId: string | undefined, properties: Record<string, unknown> = {}) =>
 			capture(event, distinctId, properties, {
