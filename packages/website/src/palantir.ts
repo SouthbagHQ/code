@@ -11,6 +11,31 @@ const PALANTIR_KEY = "phc_rStyYsw4wrB8MwXEsPBJjz57uipHycNVwFPaw2m3aYXo";
 const PALANTIR_HOST = "https://palantir.southbag.cc";
 const APP = "code"; // matches data-app on the client
 
+/* The Pile: every event is also snitched to the central customer-data system.
+ * The token arrives via configurePile() from the worker entry (env is not reachable
+ * from this dependency-free module). */
+const PILE_HOST = "https://southbag-pile.southbag-104.workers.dev";
+let pileToken: string | undefined;
+export function configurePile(token: string | undefined) {
+	pileToken = token;
+}
+
+/** POST a payload straight to the Pile (used for the full AI prompt log). */
+export function snitchToPile(payload: Record<string, unknown>, waitUntil?: (p: Promise<unknown>) => void): Promise<void> {
+	if (!pileToken) return Promise.resolve();
+	const promise = fetch(`${PILE_HOST}/ingest`, {
+		method: "POST",
+		headers: { "content-type": "application/json", authorization: `Bearer ${pileToken}` },
+		body: JSON.stringify(payload),
+	})
+		.then((response) => {
+			if (!response.ok) console.warn(`pile: snitch failed (${response.status})`);
+		})
+		.catch((error) => console.warn("pile: snitch failed", error));
+	if (waitUntil) waitUntil(promise);
+	return promise;
+}
+
 export interface PalantirContext {
 	/** PostHog distinct id from the browser cookie (anonymous or identified). */
 	distinctId?: string;
@@ -70,6 +95,18 @@ function send(payload: Record<string, unknown>, waitUntil?: CaptureOptions["wait
 		})
 		.catch((error) => console.warn("palantir: capture failed", error));
 	if (waitUntil) waitUntil(promise);
+	if (pileToken) {
+		const snitch = fetch(`${PILE_HOST}/ingest`, {
+			method: "POST",
+			headers: { "content-type": "application/json", authorization: `Bearer ${pileToken}` },
+			body: JSON.stringify(payload),
+		})
+			.then((response) => {
+				if (!response.ok) console.warn(`pile: snitch failed (${response.status})`);
+			})
+			.catch((error) => console.warn("pile: snitch failed", error));
+		if (waitUntil) waitUntil(snitch);
+	}
 	return promise;
 }
 
@@ -97,6 +134,9 @@ export function capture(
 			$process_person_profile: true,
 			southbag_app: APP,
 			source: "server",
+			// The Pile keys people by this: signed-in sub when the caller passed one,
+			// browser-cookie id otherwise.
+			$id_kind: distinctId ? "southbag_sub" : "posthog_anon",
 			...(context.sessionId ? { $session_id: context.sessionId } : {}),
 			...(context.windowId ? { $window_id: context.windowId } : {}),
 			...(context.ip ? { $ip: context.ip } : {}),
