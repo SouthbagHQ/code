@@ -1,7 +1,8 @@
 // /mcp endpoint unit tests (src/mcp.ts): protocol shape, agent-token auth, the $1 request fee,
-// freeze enforcement, and the crash-safety journal. node:sqlite + the real migration.
+// freeze enforcement, and the crash-safety journal. node:sqlite + tests/schema.sql, which
+// mirrors the code_mcp_call table managed centrally in SouthbagHQ/db.
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { handleMcp, MCP_REQUEST_FEE_CENTS } from '../src/mcp.ts';
@@ -21,7 +22,7 @@ function d1Shim(db) {
 
 function setup(userId, { frozen = false, identityUnreachable = false } = {}) {
   const db = new DatabaseSync(':memory:');
-  for (const file of readdirSync('migrations').sort()) db.exec(readFileSync('migrations/' + file, 'utf8'));
+  db.exec(readFileSync('tests/schema.sql', 'utf8'));
   const charges = [];
   const chargedKeys = new Map();
   const env = {
@@ -60,7 +61,7 @@ const post = (body, headers = {}) => new Request('https://code.southbag.cc/mcp',
 const rpc = (id, method, params) => ({ jsonrpc: '2.0', id, method, ...(params ? { params } : {}) });
 const auth = { authorization: 'Bearer good-token-1' };
 const key = { 'idempotency-key': 'test-key-0001' };
-const journal = db => db.prepare('SELECT * FROM mcp_call').all();
+const journal = db => db.prepare('SELECT * FROM code_mcp_call').all();
 
 test('initialize needs no auth; GET is 405; notifications are 202', async () => {
   const { env, usageFor, restore } = setup('u1');
@@ -120,13 +121,13 @@ test('a pending row is terminal: never re-run, then replays once the original la
   const { db, env, usageFor, charges, restore } = setup('u1');
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('{"arguments":{},"name":"get_usage"}'));
   const hash = [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
-  db.prepare("INSERT INTO mcp_call (idempotency_key, user_id, tool, args_hash, status, created_at, updated_at) VALUES ('u1|test-key-0001', 'u1', 'get_usage', ?, 'pending', ?, ?)")
+  db.prepare("INSERT INTO code_mcp_call (idempotency_key, user_id, tool, args_hash, status, created_at, updated_at) VALUES ('u1|test-key-0001', 'u1', 'get_usage', ?, 'pending', ?, ?)")
     .run(hash, Date.now() - 120000, Date.now() - 120000);
   const retry = await handleMcp(post(rpc(1, 'tools/call', { name: 'get_usage' }), { ...auth, ...key }), env, usageFor);
   assert.equal((await retry.json()).result.structuredContent.unknownOutcome, true);
   assert.equal(charges.length, 0);
   const stored = { content: [{ type: 'text', text: 'This week' }], isError: false, structuredContent: { receipt: { duplicate: false } } };
-  db.prepare("UPDATE mcp_call SET status = 'done', response = ?, updated_at = ? WHERE idempotency_key = 'u1|test-key-0001'").run(JSON.stringify(stored), Date.now());
+  db.prepare("UPDATE code_mcp_call SET status = 'done', response = ?, updated_at = ? WHERE idempotency_key = 'u1|test-key-0001'").run(JSON.stringify(stored), Date.now());
   const replay = await handleMcp(post(rpc(2, 'tools/call', { name: 'get_usage' }), { ...auth, ...key }), env, usageFor);
   assert.equal((await replay.json()).result.structuredContent.receipt.duplicate, true);
   assert.equal(charges.length, 0);

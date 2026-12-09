@@ -10,7 +10,7 @@
 // public). initialize / tools/list are free so agents can quote fees before spending. The v1
 // tool is read-only; chat completions are NOT exposed here yet (they spend at OpenRouter).
 //
-// Exactly-once: tools/call requires an Idempotency-Key header. The mcp_call journal row starts
+// Exactly-once: tools/call requires an Idempotency-Key header. The code_mcp_call journal row starts
 // 'pending' BEFORE any fee moves and ends 'done' with the full result, so a retried key replays
 // the stored answer without charging again. A row left 'pending' is an UNKNOWN outcome: it is
 // NEVER re-run and never reclaimed - without a fencing mechanism shared by the fee executor and
@@ -201,7 +201,7 @@ async function handleToolsCall(
 	};
 
 	const existing = await db
-		.prepare("SELECT tool, args_hash, status, response FROM mcp_call WHERE idempotency_key = ?")
+		.prepare("SELECT tool, args_hash, status, response FROM code_mcp_call WHERE idempotency_key = ?")
 		.bind(rowKey)
 		.first<{ tool: string; args_hash: string; status: string; response: string | null }>();
 	if (existing) {
@@ -223,13 +223,13 @@ async function handleToolsCall(
 
 	try {
 		await db
-			.prepare("INSERT INTO mcp_call (idempotency_key, user_id, tool, args_hash, status, created_at, updated_at) VALUES (?, ?, ?, ?, 'pending', ?, ?)")
+			.prepare("INSERT INTO code_mcp_call (idempotency_key, user_id, tool, args_hash, status, created_at, updated_at) VALUES (?, ?, ?, ?, 'pending', ?, ?)")
 			.bind(rowKey, auth.user.id, name, hash, Date.now(), Date.now())
 			.run();
 	} catch (error) {
 		if (!String(error).includes("UNIQUE constraint failed")) throw error;
 		// A concurrent call with the same key claimed it first.
-		const raced = await db.prepare("SELECT status, response FROM mcp_call WHERE idempotency_key = ?").bind(rowKey).first<{ status: string; response: string | null }>();
+		const raced = await db.prepare("SELECT status, response FROM code_mcp_call WHERE idempotency_key = ?").bind(rowKey).first<{ status: string; response: string | null }>();
 		if (!raced) throw error;
 		if (raced.status === "done") return replay(raced as { response: string });
 		return json(rpcResult(message.id, unknownOutcome()));
@@ -271,7 +271,7 @@ async function handleToolsCall(
 		// request is safe. Reconciliation-required, same as an interrupted charge.
 		return json(rpcResult(message.id, unknownOutcome()));
 	}
-	await db.prepare("UPDATE mcp_call SET status = 'done', response = ?, updated_at = ? WHERE idempotency_key = ?").bind(JSON.stringify(result), Date.now(), rowKey).run();
+	await db.prepare("UPDATE code_mcp_call SET status = 'done', response = ?, updated_at = ? WHERE idempotency_key = ?").bind(JSON.stringify(result), Date.now(), rowKey).run();
 	return json(rpcResult(message.id, result));
 }
 
