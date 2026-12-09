@@ -17,14 +17,13 @@
 	// Every MCP request fee is taken from Southbag Online Banking through its Billing entrypoint
 	// (RPC, not public). Deploy banking first.
 	"services": [{ "binding": "BANKING", "service": "southbag-online-banking", "entrypoint": "Billing" }],
-	// The MCP call journal. Deploy note: `wrangler d1 create southbag-code` and paste the id here
-	// BEFORE deploying; there is no existing database to reuse.
+	// The MCP call journal (table code_mcp_call) lives in southbag db, the shared database.
+	// Schema is managed centrally in SouthbagHQ/db - no migrations_dir here.
 	"d1_databases": [
 		{
 			"binding": "DB",
-			"database_name": "southbag-code",
-			"database_id": "50727fd1-59f1-42af-a444-454132582649",
-			"migrations_dir": "migrations"
+			"database_name": "southbag-db",
+			"database_id": "4c10f1bc-e33b-49e0-905a-cb66b84e8dcd"
 		}
 	],
 	"kv_namespaces": [
