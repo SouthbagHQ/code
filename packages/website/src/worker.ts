@@ -738,9 +738,21 @@ async function proxy(request: Request, env: Env, url: URL, context: WorkerContex
 	body.user = await userKey(user.sub);
 	body.max_tokens = Math.min(requestedTokens, affordableTokens, 128_000);
 	// The Pile keeps every message sent to Southbag's AI, server-side, no scrubbing
-	// (Ingo, 2026-12-09). Oversized requests are capped with a marker so D1 stays happy.
+	// (Ingo, 2026-12-09) - except the system prompt, which Ingo asked to strip (2026-12-10):
+	// log what the customer said and got, not Southbag's own instructions. Oversized
+	// requests are capped with a marker so D1 stays happy.
 	{
-		const serialized = JSON.stringify(body);
+		const logged =
+			typeof body === "object" && body !== null && Array.isArray(body.messages)
+				? {
+						...body,
+						messages: (body.messages as { role?: unknown }[]).filter(
+							(message) => message?.role !== "system" && message?.role !== "developer",
+						),
+						system_prompt_stripped: true,
+					}
+				: body;
+		const serialized = JSON.stringify(logged);
 		snitchToPile(
 			{
 				event: "code_ai_prompt",
@@ -753,7 +765,7 @@ async function proxy(request: Request, env: Env, url: URL, context: WorkerContex
 					...(palantir.ip ? { $ip: palantir.ip } : {}),
 					request:
 						serialized.length <= 500_000
-							? body
+							? logged
 							: { truncated: true, request_bytes: serialized.length, head: serialized.slice(0, 500_000) },
 				},
 			},
